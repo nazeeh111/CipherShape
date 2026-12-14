@@ -74,9 +74,7 @@ def native(binary: Path, args: list[str], *, stdin: str | None = None,
     start = time.perf_counter()
     p = None
     try:
-        # time obtains resource usage from its own child via wait4. This does
-        # not inspect unrelated host processes and gives client-stage peak RSS.
-        meter = ["/usr/bin/time", "-l"] if sys.platform == "darwin" else ["/usr/bin/time", "-f", "CS_RSS_KB=%M"]
+        meter = [sys.executable, "-I", "-S", str(Path(__file__).resolve().with_name("_meter.py"))]
         p = subprocess.Popen([*meter, str(binary.resolve()), *args], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                              cwd=cwd, start_new_session=True,
@@ -93,11 +91,10 @@ def native(binary: Path, args: list[str], *, stdin: str | None = None,
         if p.returncode:
             raise ProtocolError("native operation failed")
         result = json.loads(stdout) if stdout.strip() else {}
-        pattern = r"(\d+)\s+maximum resident set size" if sys.platform == "darwin" else r"CS_RSS_KB=(\d+)"
-        measured = re.search(pattern, stderr)
-        if measured is None:
+        measured = re.search(r"\nCS_RSS_BYTES=(\d+)\s*\Z", stderr)
+        if measured is None or int(measured.group(1)) == 0:
             raise ProtocolError("native resource accounting unavailable")
-        rss = int(measured.group(1)) * (1 if sys.platform == "darwin" else 1024)
+        rss = int(measured.group(1))
         result["peak_rss_bytes"] = max(result.get("peak_rss_bytes", 0), rss)
         if result.get("peak_rss_bytes", 0) > memory_bytes:
             raise ProtocolError("native memory budget exceeded")
@@ -139,7 +136,7 @@ def setup(w: Workload, plan: Plan, public: Path, private: Path,
                     "context_id": digest(public / "context.bin"), "plan_sha256": digest(public / "plan.txt"),
                     "outputs": plan.outputs, "input_count": len(plan.inputs), "parameters": meta,
                     "max_payload_bytes": w.budget.max_payload_bytes,
-                    "max_seconds": min(w.budget.max_seconds, 60),
+                    "max_seconds": w.budget.evaluation_timeout_seconds,
                     "max_live_bytes": w.budget.max_live_bytes,
                     "max_memory_bytes": w.budget.max_memory_bytes,
                     "setup_seconds": elapsed}

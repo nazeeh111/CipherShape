@@ -9,6 +9,8 @@ from typing import Mapping, Sequence
 
 Value = str | float | tuple[float, ...] | None
 Bounds = tuple[float, float]
+MAX_REQUESTS = 1_000_000
+MAX_EVALUATION_SECONDS = 60
 
 
 @dataclass(frozen=True, eq=False)
@@ -65,6 +67,27 @@ class Budget:
     max_online_seconds: float = 60.0
     upload_bytes_per_second: float = 10_000_000.0
 
+    @property
+    def evaluation_timeout_seconds(self) -> float:
+        """The evaluator takes the tighter of the request and native ceiling."""
+        return min(self.max_seconds, MAX_EVALUATION_SECONDS)
+
+    def validate(self) -> None:
+        integer_fields = ("max_nodes", "max_outputs", "max_payload_bytes", "requests",
+                          "max_memory_bytes", "max_setup_bytes", "max_upload_bytes", "max_live_bytes")
+        if any(type(getattr(self, key)) is not int for key in integer_fields):
+            raise ValueError("discrete resource limits require integers")
+        if (not 1 <= self.max_nodes <= 1024 or
+                not 1 <= self.max_outputs <= 32 or not 1 <= self.max_payload_bytes <= 128 * 1024 * 1024 or
+                not 0 < _finite(self.max_seconds) <= 300 or not 1 <= self.requests <= MAX_REQUESTS or
+                not 1 <= self.max_memory_bytes <= 8 * 1024**3 or
+                not 1 <= self.max_setup_bytes <= 8 * 1024**3 or
+                not 1 <= self.max_upload_bytes <= 8 * 1024**3 or
+                not 1 <= self.max_live_bytes <= 8 * 1024**3 or
+                not 0 < _finite(self.max_online_seconds) <= 300 or
+                not 0 < _finite(self.upload_bytes_per_second) <= 1e12):
+            raise ValueError("invalid resource limits")
+
 
 @dataclass(frozen=True)
 class Analysis:
@@ -76,7 +99,10 @@ class Analysis:
 def _finite(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("expected a finite real number")
-    result = float(value)
+    try:
+        result = float(value)
+    except OverflowError as exc:
+        raise ValueError("expected a finite real number") from exc
     if not math.isfinite(result):
         raise ValueError("expected a finite real number")
     return result
@@ -214,20 +240,9 @@ class Workload:
         if isinstance(self.max_depth, bool) or not isinstance(self.max_depth, int) or not 1 <= self.max_depth <= 4:
             raise ValueError("supported depth budget is 1-4 levels")
         b = self.budget
-        integer_fields = ("max_nodes", "max_outputs", "max_payload_bytes", "requests",
-                          "max_memory_bytes", "max_setup_bytes", "max_upload_bytes", "max_live_bytes")
-        if not isinstance(b, Budget) or any(type(getattr(b, key)) is not int for key in integer_fields):
-            raise ValueError("discrete resource limits require integers")
-        if (not isinstance(b, Budget) or not 1 <= b.max_nodes <= 1024 or
-                not 1 <= b.max_outputs <= 32 or not 1 <= b.max_payload_bytes <= 128 * 1024 * 1024 or
-                not 0 < _finite(b.max_seconds) <= 300 or not 1 <= b.requests <= 1_000_000 or
-                not 1 <= b.max_memory_bytes <= 8 * 1024**3 or
-                not 1 <= b.max_setup_bytes <= 8 * 1024**3 or
-                not 1 <= b.max_upload_bytes <= 8 * 1024**3 or
-                not 1 <= b.max_live_bytes <= 8 * 1024**3 or
-                not 0 < _finite(b.max_online_seconds) <= 300 or
-                not 0 < _finite(b.upload_bytes_per_second) <= 1e12):
-            raise ValueError("invalid resource limits")
+        if not isinstance(b, Budget):
+            raise ValueError("expected a deployment budget")
+        b.validate()
         if len(self.outputs) > b.max_outputs:
             raise ValueError("output budget exceeded")
         if any(n.op != "input" for n in self.inputs):

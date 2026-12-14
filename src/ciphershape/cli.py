@@ -2,7 +2,7 @@
 from __future__ import annotations
 import argparse
 from contextlib import nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 from pathlib import Path
 import sys
@@ -11,15 +11,45 @@ import time
 from . import __version__
 from .apps import analytics, analytics_reference, trained_model, model_reference, model_task_accuracy
 from .graph import Workload, evaluate
-from .planner import Costs, Plan, choose, compile_plan
+from .planner import Costs, Plan, choose, compile_plan, explain
 from .runtime import (ProtocolError, setup, encrypt, evaluate_server, decrypt,
                       read_json, write_json, binary_dir, folder_bytes)
 from .api import local_endpoint, evaluate_http
 from .artifacts import CleanupPending, recover_artifacts
 
 
-def application(name: str) -> Workload:
-    return analytics() if name == "analytics" else trained_model()
+_LIMITS = {
+    "requests": (int, "Expected request count used for planning (1 to 1,000,000)"),
+    "upload_bytes_per_second": (float, "Transfer rate in bytes/s for setup, requests and responses"),
+    "max_live_bytes": (int, "Peak live ciphertext storage limit in bytes"),
+    "max_setup_bytes": (int, "Public setup size limit in bytes"),
+    "max_upload_bytes": (int, "Estimated request upload limit in bytes"),
+    "max_payload_bytes": (int, "Size limit in bytes for either request or response"),
+    "max_memory_bytes": (int, "Memory limit in bytes, including public setup in the estimate"),
+    "max_online_seconds": (float, "Estimated online evaluation limit per request in seconds"),
+    "max_seconds": (float, "Evaluator timeout in seconds (default 30, capped at 60)"),
+}
+
+
+class _Once(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"{option_string} may only be supplied once")
+        setattr(namespace, self.dest, values)
+
+
+def _deployment_options(parser):
+    parser.add_argument("--costs", type=Path, action=_Once,
+                        help="Public cost coefficients in JSON. Defaults are provisional.")
+    for name, (kind, description) in _LIMITS.items():
+        parser.add_argument("--" + name.replace("_", "-"), type=kind, action=_Once, help=description)
+
+
+def application(name: str, limits=None) -> Workload:
+    workload = analytics() if name == "analytics" else trained_model()
+    if limits:
+        return replace(workload, budget=replace(workload.budget, **limits))
+    return workload
 
 
 def default_inputs(name: str, changed: bool = False) -> dict:
@@ -40,11 +70,13 @@ def load_plan(public: Path) -> Plan:
 
 def run_demo(app: str, destination: Path, costs: Costs | None = None,
              variant: str = "planner", changed: bool = False, transport: str = "http",
-             *, on_prepared=None) -> dict:
-    w = application(app)
+             *, on_prepared=None, limits=None) -> dict:
+    if limits and variant != "planner":
+        raise ValueError("deployment options require the planner variant")
+    w = application(app, limits)
     start = time.perf_counter()
     if variant == "planner":
-        plan, candidates = choose(w, costs or Costs(), w.budget.requests, w.budget.upload_bytes_per_second)
+        plan, candidates = choose(w, costs or Costs())
     else:
         plan = compile_plan(w, sharing="per-output" if variant == "independent" else "shared",
                             retention="retain" if variant == "naive" else "last-use")
@@ -96,23 +128,31 @@ def run_demo(app: str, destination: Path, costs: Costs | None = None,
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
+        prog="ciphershape",
         description="Compile small numerical endpoints for encrypted OpenFHE evaluation.",
         epilog="Exit 0: success; 2: refusal/failure; 3: artifacts published, cleanup pending; 130: interrupted. Use a new destination for each run. Recover only the exact journal named by an interrupted attempt.")
     parser.add_argument("--version", action="version", version=f"CipherShape {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser(
+        "plan", help="compare estimated costs and request ranges without native setup",
+        description="Plan from public shapes and costs alone. No workers or private inputs are required. "
+                    "Exit 0 for a selection, 2 for invalid input or an infeasible budget.")
+    p.add_argument("application", choices=["analytics", "model"])
+    p.add_argument("--details", action="store_true", help="Include each distinct plan and every exceeded limit")
+    _deployment_options(p)
     p = sub.add_parser("demo", help="run both changed-input requests and verify three numerical paths locally",
         description="Run two synthetic requests through the native client/server workers. The client compares original float, compiled plaintext and decrypted results. No plaintext fallback.")
     p.add_argument("application", choices=["analytics", "model"])
     p.add_argument("--out", type=Path, required=True, help="New directory for this run; existing paths are refused")
     p.add_argument("--variant", choices=["planner", "independent", "naive", "tuned"], default="planner")
-    p.add_argument("--costs", type=Path, help="Measured-cost JSON; default costs are provisional estimates")
     p.add_argument("--transport", choices=["http", "file"], default="http",
         help="http: authenticated loopback demo (default); file: local file exchange")
+    _deployment_options(p)
     p = sub.add_parser("compile", help="select a public plan and create separated client/server artifacts")
     p.add_argument("application", choices=["analytics", "model"])
     p.add_argument("--public", type=Path, required=True, help="New server-side public artifact directory")
     p.add_argument("--private", type=Path, required=True, help="New client-only key directory; keep this on the client")
-    p.add_argument("--costs", type=Path)
+    _deployment_options(p)
     p = sub.add_parser("encrypt", help="client: validate private JSON and create ciphertext request")
     p.add_argument("application", choices=["analytics", "model"])
     p.add_argument("--public", type=Path, required=True)
@@ -135,15 +175,23 @@ def main(argv=None):
         print(f"CipherShape recovery journal: {journal}", file=sys.stderr, flush=True)
 
     try:
-        costs = Costs(**read_json(args.costs)) if getattr(args, "costs", None) else Costs()
+        coefficients = read_json(args.costs) if getattr(args, "costs", None) else {}
+        costs = Costs(**coefficients)
+        if costs.measured and set(coefficients) != set(asdict(costs)):
+            raise ValueError("a measured cost file must supply all coefficients")
+        limits = {key: getattr(args, key) for key in _LIMITS if getattr(args, key, None) is not None}
+        if args.command == "plan":
+            report = explain(application(args.application, limits), costs, details=args.details)
+            print(json.dumps(report, indent=2, allow_nan=False))
+            return 0 if report["status"] == "selected" else 2
         if args.command == "demo":
             report = run_demo(args.application, args.out, costs, args.variant,
-                              transport=args.transport, on_prepared=prepared)
+                              transport=args.transport, on_prepared=prepared, limits=limits)
             print(json.dumps({"accepted": report["accepted"], "client_report": str((args.out / "client/report.json").resolve()),
                               "program_id": report["program_id"], "calibrated": report["calibrated"]}, indent=2))
         elif args.command == "compile":
-            w = application(args.application)
-            plan, candidates = choose(w, costs, w.budget.requests, w.budget.upload_bytes_per_second)
+            w = application(args.application, limits)
+            plan, candidates = choose(w, costs)
             manifest = setup(w, plan, args.public, args.private, on_prepared=prepared)
             print(json.dumps({"program_id": manifest["program_id"], "layout": plan.layout, "basis": plan.basis,
                               "candidate_count": len(candidates), "calibrated": costs.measured}, indent=2))
@@ -168,7 +216,7 @@ def main(argv=None):
         state = getattr(exc, "artifact_state", "interrupted")
         print(f"CipherShape: interrupted; artifact state: {state}", file=sys.stderr)
         return 130
-    except (ValueError, OSError, KeyError, TypeError) as exc:
+    except (ValueError, OSError, KeyError, TypeError, OverflowError) as exc:
         print(f"CipherShape: {exc}", file=sys.stderr)
         if getattr(exc, "artifact_failure_receipt", None):
             print(f"Artifact receipt: {exc.artifact_failure_receipt}", file=sys.stderr)
