@@ -35,6 +35,23 @@ ciphershape plan analytics --costs "$costs" --max-live-bytes 6561535
 
 `--requests` is the expected volume from 1 to 1,000,000, default 10. The model applies one `--upload-bytes-per-second` rate in both directions, default 10,000,000. Lowering that rate to 10,000 for analytics changes the first switch to request 703. Run `ciphershape plan --help` for the available limits. A Python caller can use `explain(workload, costs, details=True)` from `ciphershape.planner` with a custom `Budget`.
 
+The planner checks estimated online time against both `--max-online-seconds`
+and the actual evaluator timeout. Request that timeout with `--max-seconds`.
+It defaults to 30 and cannot exceed the fixed 60-second native ceiling.
+The JSON reports the effective `evaluation_timeout_seconds` separately
+from the requested budget. A `max_native_seconds` rejection cannot be
+resolved by raising a limit. For example, adding 35 seconds of fixed request
+overhead to the provisional model gives a minimum timeout of 35.606 seconds
+for analytics. Adding 95 instead gives no timeout remedy.
+
+`--max-upload-bytes` and `--max-online-seconds` filter estimates only.
+The worker checks actual payloads, setup size, live storage and process
+memory separately. Serialization overhead and run-to-run timing variation
+can invalidate a plan that fits exactly at a projected threshold.
+Coefficients and bandwidth must yield finite projections for every
+configuration from one through one million requests, including when the
+current request count is small.
+
 The report uses `ciphershape-plan-v1`. `cost_model` labels the supplied declaration. The digest `coefficients_sha256` covers effective coefficients including defaults, serialized as Python `json.dumps(asdict(costs), sort_keys=True)` in UTF-8. The [archive provenance](../benchmarks/results/calibration-provenance.json) instead covers the exact cost file bytes. Neither digest validates hardware, fit or forecast accuracy.
 
 ## How costs are compared

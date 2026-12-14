@@ -10,6 +10,7 @@ from typing import Mapping, Sequence
 Value = str | float | tuple[float, ...] | None
 Bounds = tuple[float, float]
 MAX_REQUESTS = 1_000_000
+MAX_EVALUATION_SECONDS = 60
 
 
 @dataclass(frozen=True, eq=False)
@@ -65,6 +66,11 @@ class Budget:
     max_live_bytes: int = 256 * 1024 * 1024
     max_online_seconds: float = 60.0
     upload_bytes_per_second: float = 10_000_000.0
+
+    @property
+    def evaluation_timeout_seconds(self) -> float:
+        """The evaluator takes the tighter of the request and native ceiling."""
+        return min(self.max_seconds, MAX_EVALUATION_SECONDS)
 
     def validate(self) -> None:
         integer_fields = ("max_nodes", "max_outputs", "max_payload_bytes", "requests",

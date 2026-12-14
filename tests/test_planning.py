@@ -204,3 +204,44 @@ def test_budget_limits_apply_in_both_transfer_directions(costs):
     assert report["single_limit_changes"] == {
         "max_payload_bytes": {"required": 7 * costs.ciphertext_bytes, "limit": limit}}
     assert explain(with_limits(w, max_upload_bytes=limit), costs)["status"] == "selected"
+
+
+def test_time_remedy_round_trips_to_the_effective_evaluation_limit(tmp_path, capsys):
+    path = tmp_path / "costs.json"
+    path.write_text('{"request_base_seconds": 35}')
+    args = ["plan", "analytics", "--costs", str(path), "--max-online-seconds", "200"]
+    assert cli.main(args) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["evaluation_timeout_seconds"] == 30
+    assert report["single_limit_changes"] == {"max_seconds": {"limit": 30, "required": 35.606}}
+    key, change = next(iter(report["single_limit_changes"].items()))
+    assert cli.main([*args, "--" + key.replace("_", "-"), str(change["required"])]) == 0
+    recovered = json.loads(capsys.readouterr().out)
+    assert recovered["selected"]["online_seconds"] == recovered["evaluation_timeout_seconds"] == 35.606
+
+
+def test_fixed_native_ceiling_cannot_be_relaxed(tmp_path, capsys):
+    path = tmp_path / "costs.json"
+    path.write_text('{"request_base_seconds": 95}')
+    for timeout in [30, 200]:
+        args = ["plan", "analytics", "--costs", str(path), "--max-online-seconds", "200",
+                "--max-seconds", str(timeout), "--details"]
+        assert cli.main(args) == 2
+        report = json.loads(capsys.readouterr().out)
+        assert report["evaluation_timeout_seconds"] == min(timeout, 60)
+        assert report["rejections"]["max_native_seconds"] == report["distinct_plans"]
+        assert report["single_limit_changes"] == {}
+        assert all(p["violations"]["max_native_seconds"]["limit"] == 60 for p in report["plans"])
+        w = with_limits(analytics(), max_seconds=timeout, max_online_seconds=200)
+        with pytest.raises(ValueError, match="budget"):
+            choose(w, Costs(request_base_seconds=95))
+
+
+@pytest.mark.parametrize("volume", [1, 7, MAX_REQUESTS])
+def test_overflow_refuses_the_entire_volume_range(volume, capsys):
+    args = ["plan", "analytics", "--upload-bytes-per-second", "1e-300", "--requests", str(volume)]
+    assert cli.main(args) == 2
+    output = capsys.readouterr()
+    assert "finite range" in output.err and not output.out
+    with pytest.raises(ValueError, match="finite range"):
+        estimate(compile_plan(analytics()), Costs(), requests=volume, bandwidth=1e-300)

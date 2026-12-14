@@ -10,7 +10,7 @@ import json
 import math
 from typing import Any
 
-from .graph import MAX_REQUESTS, Node, Workload
+from .graph import MAX_EVALUATION_SECONDS, MAX_REQUESTS, Node, Workload
 
 
 @dataclass(frozen=True)
@@ -210,7 +210,7 @@ def _snapshot(costs: Costs) -> Costs:
 
 def estimate(plan: Plan, costs: Costs, requests: int = 10,
              bandwidth: float = 10_000_000) -> dict[str, float]:
-    """Project one plan under a positive finite deployment horizon and transfer rate."""
+    """Project one plan from rates finite across the complete supported horizon."""
     if (type(requests) is not int or not 1 <= requests <= MAX_REQUESTS or
             type(bandwidth) not in (int, float) or not 0 < bandwidth <= 1e12):
         raise ValueError("invalid deployment horizon/bandwidth")
@@ -235,8 +235,10 @@ def _project(plan, costs, requests, bandwidth):
     per_request = (online + len(plan.inputs) * costs.encryption_seconds_per_ciphertext +
                    len(plan.outputs) * costs.decryption_seconds_per_ciphertext + (upload + output) / bandwidth)
     total = fixed + requests * per_request
-    if not math.isfinite(total):
-        raise ValueError("deployment cost projection exceeds finite range")
+    # All terms are nonnegative. Validate the largest volume before claiming
+    # intervals that the same inputs could not evaluate at their endpoints.
+    if not math.isfinite(fixed + MAX_REQUESTS * per_request):
+        raise ValueError("deployment cost projection exceeds finite range for 1–1,000,000 requests")
     estimate = {
         "setup_bytes": setup_bytes,
         "request_bytes": upload,
@@ -261,6 +263,7 @@ def _violations(plan, estimate, budget):
         "max_inputs": (len(plan.inputs), 256),
         "max_online_seconds": (estimate["online_seconds"], budget.max_online_seconds),
         "max_seconds": (estimate["online_seconds"], budget.max_seconds),
+        "max_native_seconds": (estimate["online_seconds"], MAX_EVALUATION_SECONDS),
     }
     return {key: {"required": value, "limit": limit}
             for key, (value, limit) in checks.items() if value > limit}
@@ -351,7 +354,7 @@ def explain(w: Workload, costs: Costs, *, details=False) -> dict:
         if len(option.violations) == 1:
             key, info = next(iter(option.violations.items()))
             if not hasattr(budget, key):
-                continue  # Fixed compiler bounds, not caller-adjustable limits.
+                continue  # Fixed compiler bounds and native evaluation ceiling.
             try:
                 replace(budget, **{key: info["required"]}).validate()
             except ValueError:
@@ -365,6 +368,8 @@ def explain(w: Workload, costs: Costs, *, details=False) -> dict:
         "cost_model": "declared-measured" if costs.measured else "provisional",
         "coefficients_sha256": hashlib.sha256(json.dumps(asdict(costs), sort_keys=True).encode()).hexdigest(),
         "budget": asdict(budget),
+        "evaluation_timeout_seconds": budget.evaluation_timeout_seconds,
+        "max_native_seconds": MAX_EVALUATION_SECONDS,
         "configurations": len(rows),
         "distinct_plans": len(options),
         "feasible_plans": len(feasible),

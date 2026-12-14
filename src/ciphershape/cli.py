@@ -23,10 +23,11 @@ _LIMITS = {
     "upload_bytes_per_second": (float, "Transfer rate in bytes/s for setup, requests and responses"),
     "max_live_bytes": (int, "Peak live ciphertext storage limit in bytes"),
     "max_setup_bytes": (int, "Public setup size limit in bytes"),
-    "max_upload_bytes": (int, "Request upload limit in bytes"),
+    "max_upload_bytes": (int, "Estimated request upload limit in bytes"),
     "max_payload_bytes": (int, "Size limit in bytes for either request or response"),
     "max_memory_bytes": (int, "Memory limit in bytes, including public setup in the estimate"),
-    "max_online_seconds": (float, "Online evaluation limit per request in seconds"),
+    "max_online_seconds": (float, "Estimated online evaluation limit per request in seconds"),
+    "max_seconds": (float, "Evaluator timeout in seconds (default 30, capped at 60)"),
 }
 
 

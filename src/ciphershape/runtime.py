@@ -136,7 +136,7 @@ def setup(w: Workload, plan: Plan, public: Path, private: Path,
                     "context_id": digest(public / "context.bin"), "plan_sha256": digest(public / "plan.txt"),
                     "outputs": plan.outputs, "input_count": len(plan.inputs), "parameters": meta,
                     "max_payload_bytes": w.budget.max_payload_bytes,
-                    "max_seconds": min(w.budget.max_seconds, 60),
+                    "max_seconds": w.budget.evaluation_timeout_seconds,
                     "max_live_bytes": w.budget.max_live_bytes,
                     "max_memory_bytes": w.budget.max_memory_bytes,
                     "setup_seconds": elapsed}
