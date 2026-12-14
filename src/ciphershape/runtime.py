@@ -74,9 +74,7 @@ def native(binary: Path, args: list[str], *, stdin: str | None = None,
     start = time.perf_counter()
     p = None
     try:
-        # time obtains resource usage from its own child via wait4. This does
-        # not inspect unrelated host processes and gives client-stage peak RSS.
-        meter = ["/usr/bin/time", "-l"] if sys.platform == "darwin" else ["/usr/bin/time", "-f", "CS_RSS_KB=%M"]
+        meter = [sys.executable, "-I", "-S", str(Path(__file__).resolve().with_name("_meter.py"))]
         p = subprocess.Popen([*meter, str(binary.resolve()), *args], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                              cwd=cwd, start_new_session=True,
@@ -93,11 +91,10 @@ def native(binary: Path, args: list[str], *, stdin: str | None = None,
         if p.returncode:
             raise ProtocolError("native operation failed")
         result = json.loads(stdout) if stdout.strip() else {}
-        pattern = r"(\d+)\s+maximum resident set size" if sys.platform == "darwin" else r"CS_RSS_KB=(\d+)"
-        measured = re.search(pattern, stderr)
-        if measured is None:
+        measured = re.search(r"\nCS_RSS_BYTES=(\d+)\s*\Z", stderr)
+        if measured is None or int(measured.group(1)) == 0:
             raise ProtocolError("native resource accounting unavailable")
-        rss = int(measured.group(1)) * (1 if sys.platform == "darwin" else 1024)
+        rss = int(measured.group(1))
         result["peak_rss_bytes"] = max(result.get("peak_rss_bytes", 0), rss)
         if result.get("peak_rss_bytes", 0) > memory_bytes:
             raise ProtocolError("native memory budget exceeded")

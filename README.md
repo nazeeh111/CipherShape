@@ -9,7 +9,27 @@ The client holds the secret key. A separate native server evaluates an OpenFHE C
   <img src="docs/presentation/boundary.png" alt="Client keeps its secret key and plaintext, sends two ciphertext inputs and public evaluation material, and receives seven ciphertext outputs to decrypt and check locally.">
 </picture>
 
-[Run with the current source and verified Mac workers](#use-the-current-source-with-prebuilt-mac-workers) · [Inspect and reopen the synthetic evidence](docs/presentation/README.md) · [Download the portable reader](https://raw.githubusercontent.com/nazeeh111/CipherShape/3eb4da83fb7e017123db77cdc6b9569d94684a7b/docs/presentation/cipherShape-analytics-reader.zip) · [Security contract](docs/security.md)
+[Plan offline](#plan-offline) · [Run with the current source and verified Mac workers](#use-the-current-source-with-prebuilt-mac-workers) · [Inspect and reopen the synthetic evidence](docs/presentation/README.md) · [Download the portable reader](https://raw.githubusercontent.com/nazeeh111/CipherShape/3eb4da83fb7e017123db77cdc6b9569d94684a7b/docs/presentation/cipherShape-analytics-reader.zip) · [Security contract](docs/security.md)
+
+## Plan offline
+
+**How many requests justify a larger setup?** Run this from the repository root on macOS or Linux with Python 3.11+. It needs no workers, keys, inputs or third-party packages.
+
+```sh
+PYTHONPATH=src python3 -m ciphershape.cli plan analytics \
+  --requests 2 --costs benchmarks/results/development-costs.json
+```
+
+At 10,000,000 bytes/s, the [archived coefficients](benchmarks/results/development-costs.json) predict these choices. Each basis lists the steps the worker can rotate directly.
+
+| Workload | Smaller setup | More direct rotations |
+| --- | --- | --- |
+| Analytics | Requests 1–2 use `[1, 4]` | From 3 use `[1, 2, 4]` |
+| Public model | Requests 1–18 use `[1]` | From 19 use `[1, 2]` |
+
+Look for `selected` and `request_windows` in the JSON. These are deployment estimates through one million requests. To see why a different schedule wins, add `--max-live-bytes 7873842 --details`. Three of 16 distinct analytics plans fit. Computing each output independently reduces projected live ciphertext storage from 9,186,149 to 6,561,535 bytes.
+
+After installation, use `ciphershape plan` and pass the same deployment options to `compile` or `demo`. Each demo still executes **two** synthetic requests. See [costs, rejection details and retry examples](docs/planner.md#read-a-deployment-decision).
 
 ## Same values, different relationship
 
@@ -57,7 +77,7 @@ ciphershape demo analytics --out runs/analytics-1
 ciphershape demo model --out runs/model-1
 ```
 
-`--version` identifies the installed delivery. Choose a new output directory for another run. The source build below remains available for other platforms. The current source was checked with the same digest-verified Mac workers using two fresh synthetic analytics requests over HTTP; both client checks passed. No new model execution, fitting or performance study was used for that check. The earlier standalone release verification used macOS 27.2 and Python 3.13 for both applications.
+`--version` identifies the installed delivery. Choose a new output directory for another run. The source build below remains available for other platforms. The archived HTTP walkthrough used two synthetic analytics requests. A separate file-transport check with the same digest-verified Mac workers accepted both changed-input requests for each application. The selected program IDs matched the offline planner with the tight analytics limit above and a 100-request model horizon. No new fitting or performance study was performed. The earlier standalone release verification used macOS 27.2 and Python 3.13 for both applications.
 
 <details>
 <summary>Original v0.1.0 Python release</summary>
